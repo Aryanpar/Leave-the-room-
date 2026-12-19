@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Itachi Vanish</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="../icons/icon48.png" alt="" width="36" height="36">
+    <div>
+      <h1>Itachi Vanish</h1>
+      <p id="subtitle">Hold the sign. Your camera scatters into crows.</p>
+    </div>
+    <label class="switch" title="Turn the extension on or off">
+      <input type="checkbox" id="enabled">
+      <span></span>
+    </label>
+  </header>
+
+  <p id="modelWarning" class="warn" hidden>
+    Hand model not found. Run <code>node scripts/setup.js</code> in the extension folder, then reload the extension. The Vanish button below still works.
+  </p>
+
+  <section>
+    <label for="mode">Hand sign</label>
+    <select id="mode">
+      <option value="tiger">Built-in: two-hand seal</option>
+      <option value="custom">My calibrated sign</option>
+    </select>
+    <div class="row">
+      <button id="calibrate" class="secondary">Calibrate my sign</button>
+      <span id="calibStatus" class="hint" aria-live="polite"></span>
+    </div>
+    <p class="hint">Calibration needs a meeting tab open with your camera on. You get 3 seconds to pose, then it records.</p>
+  </section>
+
+  <section>
+    <label for="sensitivity">Sensitivity <output id="sensOut"></output></label>
+    <input type="range" id="sensitivity" min="1" max="10" step="1">
+    <label for="holdMs">Hold time <output id="holdOut"></output></label>
+    <input type="range" id="holdMs" min="300" max="2000" step="100">
+  </section>
+
+  <button id="toggle" class="primary">Vanish / return now</button>
+  <p class="hint">Shortcut: Alt+Shift+V (change it at chrome://extensions/shortcuts)</p>
+
+  <script src="popup.js"></script>
+</body>
+</html>
