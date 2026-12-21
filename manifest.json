@@ -4,6 +4,9 @@
   "version": "0.1.0",
   "description": "Make your outgoing camera vanish in a swarm of crows and smoke when you perform a hand sign.",
   "permissions": ["storage"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
   "background": { "service_worker": "src/background.js" },
   "action": {
     "default_title": "Itachi Vanish",

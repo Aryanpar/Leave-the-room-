@@ -22,6 +22,31 @@
     Hand model not found. Run <code>node scripts/setup.js</code> in the extension folder, then reload the extension. The Vanish button below still works.
   </p>
 
+  <section id="statusPanel" class="status-panel" aria-live="polite">
+    <div class="status-head">
+      <span id="statusDot" class="dot dot-idle"></span>
+      <strong id="statusHeadline">Waiting for camera</strong>
+      <span id="readyBadge" class="badge">Not ready</span>
+    </div>
+    <div class="status-grid">
+      <div class="stat"><span>Camera</span><strong id="stCamera">Inactive</strong></div>
+      <div class="stat"><span>Model</span><strong id="stModel">Checking…</strong></div>
+      <div class="stat"><span>Hands</span><strong id="stHands">0</strong></div>
+      <div class="stat"><span>Match</span><strong id="stMatch">Waiting</strong></div>
+    </div>
+    <div class="meter-row">
+      <span>Confidence</span>
+      <output id="stConf">0%</output>
+    </div>
+    <div class="meter"><div id="stConfBar" class="meter-fill"></div><div id="stThrMark" class="meter-thr"></div></div>
+    <div class="meter-row">
+      <span>Hold progress</span>
+      <output id="stHold">0%</output>
+    </div>
+    <div class="meter"><div id="stHoldBar" class="meter-fill meter-hold"></div></div>
+    <p id="stMeta" class="hint status-meta">Open a supported meeting tab and turn your camera on.</p>
+  </section>
+
   <section>
     <label for="mode">Hand sign</label>
     <select id="mode">
@@ -32,7 +57,7 @@
       <button id="calibrate" class="secondary">Calibrate my sign</button>
       <span id="calibStatus" class="hint" aria-live="polite"></span>
     </div>
-    <p class="hint">Calibration needs a meeting tab open with your camera on. You get 3 seconds to pose, then it records.</p>
+    <p class="hint">Calibration needs a meeting tab open with your camera on. You get 3 seconds to pose, then it records steady frames.</p>
   </section>
 
   <section>

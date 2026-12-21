@@ -6,11 +6,13 @@
   --muted: #a8918f;
   --red: #c41826;
   --red-hi: #e0303d;
+  --ok: #2ecc71;
+  --warn: #f1b44c;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
 body {
-  width: 330px; margin: 0; padding: 16px;
+  width: 340px; margin: 0; padding: 16px;
   background: var(--bg); color: var(--text);
   font: 13px/1.45 "Segoe UI", "Helvetica Neue", Arial, sans-serif;
 }
@@ -44,4 +46,29 @@ code { background: #000; padding: 1px 4px; border-radius: 3px; }
 .switch span::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--text); transition: transform .15s; }
 .switch input:checked + span { background: var(--red); }
 .switch input:checked + span::after { transform: translateX(18px); }
-@media (prefers-reduced-motion: reduce) { .switch span, .switch span::after { transition: none; } }
+
+/* Live detection status panel */
+.status-panel { padding: 11px 12px; }
+.status-head { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; }
+.status-head strong { flex: 1; font-size: 13px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--muted); }
+.dot-idle { background: #6b5b5e; }
+.dot-ok { background: var(--ok); }
+.dot-hold { background: var(--warn); }
+.dot-hit { background: var(--red-hi); box-shadow: 0 0 8px var(--red-hi); }
+.dot-err { background: var(--red-hi); }
+.badge { font-size: 10px; text-transform: uppercase; letter-spacing: .04em; padding: 2px 6px; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); background: var(--bg); }
+.badge-ok { color: #b9f5d0; border-color: rgba(46, 204, 113, .45); background: rgba(46, 204, 113, .12); }
+.badge-err { color: #ffd1d5; border-color: rgba(224, 48, 61, .55); background: rgba(196, 24, 38, .18); }
+.status-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; margin-bottom: 9px; }
+.stat { display: flex; justify-content: space-between; align-items: baseline; font-size: 11.5px; color: var(--muted); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 4px 7px; }
+.stat strong { color: var(--text); font-weight: 600; font-size: 11.5px; }
+.meter-row { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin: 5px 0 3px; }
+.meter { position: relative; height: 6px; border-radius: 4px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
+.meter-fill { height: 100%; width: 0%; background: var(--muted); transition: width .12s linear; }
+.meter-hit { background: var(--ok); }
+.meter-hold { background: var(--red-hi); }
+.meter-thr { position: absolute; top: 0; bottom: 0; width: 2px; background: rgba(239, 230, 227, .65); left: 70%; }
+.status-meta { font-size: 11px; margin-top: 7px; }
+
+@media (prefers-reduced-motion: reduce) { .switch span, .switch span::after, .meter-fill { transition: none; } }

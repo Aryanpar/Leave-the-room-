@@ -15,94 +15,423 @@
   const TAG = 'itachi-vanish';
   const LOG = (...a) => console.log('%c[Itachi Vanish]', 'color:#c41826;font-weight:bold', ...a);
 
-  /* ------------------------------------------------------------------ settings bridge */
+  const DETECT_MAX_DIM = 480;          // preserves aspect ratio; never upscales beyond source
+  const BASE_DETECT_INTERVAL_MS = 80;  // ~12.5 Hz target max when hardware permits
+  const MAX_DETECT_INTERVAL_MS = 220;  // gentle backoff on slower frames
+  const DETECT_TIMEOUT_MS = 1800;
+  const DETECTOR_INIT_TIMEOUT_MS = 25000;
+  const DETECTOR_RELEASE_GRACE_MS = 8000;
+  const MAX_AUTO_RESTARTS = 2;
+
+  /* ------------------------------------------------------------------ settings & status bridge */
   let base = null, settings = null, lastManual = null;
   let settingsResolve;
   const settingsReady = new Promise((r) => (settingsResolve = r));
+  let activeCameras = 0;
+  let cameraMuted = false;
+  let cameraLabel = '';
+  let lastStatusSent = 0;
+  let lastStatusKey = '';
+  let lastInferenceMs = 0;
+  let lastHandsCount = 0;
+  let lastHandedness = [];
+  let lastConfidence = 0;
+  let lastThreshold = 0.70;
+  let lastReason = 'waiting';
+  let lastMode = 'tiger';
+  let lastCalib = null;
+  let detectFps = 0;
+  let detectWindowCount = 0;
+  let detectWindowStart = performance.now();
+
+  function computeStatusLabel() {
+    if (!activeCameras) return 'Waiting for camera';
+    if (!settings || !settings.enabled) return 'Paused (disabled)';
+    if (Detector.state === 'missing' || Detector.state === 'error') return 'Detector unavailable';
+    if (Detector.state === 'loading' || Detector.state === 'idle') return 'Loading detector…';
+    if (cameraMuted) return 'Camera paused';
+    if (lastCalib && lastCalib.active) {
+      return lastCalib.phase === 'countdown'
+        ? `Calibrating (${lastCalib.left}…)`
+        : `Recording pose (${lastCalib.count || 0}/${lastCalib.target || 16})`;
+    }
+    if (Gesture.statusText) return Gesture.statusText;
+    if (lastHandsCount === 0) return 'Waiting for hands';
+    if (lastHandsCount === 1) return 'One hand detected';
+    return 'Two hands detected';
+  }
+
+  function buildStatus() {
+    const label = computeStatusLabel();
+    return {
+      cameraActive: activeCameras > 0,
+      cameraMuted,
+      cameraLabel,
+      enabled: Boolean(settings && settings.enabled),
+      mode: (settings && settings.mode) || lastMode || 'tiger',
+      detectorState: Detector.state,   // 'idle' | 'loading' | 'ready' | 'missing' | 'error'
+      detectorReady: Detector.ok,
+      detectorError: Detector.error,
+      delegate: Detector.delegate,
+      hands: lastHandsCount,
+      handedness: lastHandedness,
+      confidence: Number(lastConfidence.toFixed(3)),
+      smoothedConfidence: Number(Gesture.smoothed.toFixed(3)),
+      threshold: Number(lastThreshold.toFixed(3)),
+      match: Gesture.lastMatch,
+      holdProgress: Number(Gesture.progress.toFixed(3)),
+      holdMs: (settings && settings.holdMs) || 700,
+      gesturePhase: Gesture.phase,     // 'idle' | 'holding' | 'triggered' | 'releasing'
+      statusLabel: label,
+      vanishState: fx.state,
+      inferenceMs: lastInferenceMs,
+      detectFps: Number(detectFps.toFixed(1)),
+      reason: lastReason,
+      at: Date.now()
+    };
+  }
+
+  function emitStatus(force = false) {
+    const now = performance.now();
+    const st = buildStatus();
+    const key = `${st.cameraActive}|${st.cameraMuted}|${st.detectorState}|${st.hands}|${st.gesturePhase}|${st.statusLabel}|${st.vanishState}|${st.enabled}`;
+    if (!force && key === lastStatusKey && now - lastStatusSent < 200) return;
+    lastStatusKey = key;
+    lastStatusSent = now;
+    try {
+      window.postMessage({ source: TAG + '-page', type: 'status', status: st }, '*');
+    } catch (_) {}
+  }
 
   window.addEventListener('message', (e) => {
     const d = e.data;
-    if (e.source !== window || !d || d.source !== TAG || d.type !== 'settings') return;
-    base = d.base;
-    settings = d.settings;
-    if (lastManual === null) lastManual = settings.manualToggle;
-    else if (settings.manualToggle !== lastManual) { lastManual = settings.manualToggle; toggle(); }
-    settingsResolve();
+    if (e.source !== window || !d) return;
+    if (d.source === TAG && d.type === 'settings') {
+      base = d.base;
+      settings = d.settings;
+      if (lastManual === null) lastManual = settings.manualToggle;
+      else if (settings.manualToggle !== lastManual) { lastManual = settings.manualToggle; toggle(); }
+      settingsResolve();
+      emitStatus(true);
+    } else if (d.source === TAG && d.type === 'request-status') {
+      emitStatus(true);
+    }
   });
   window.postMessage({ source: TAG + '-page', type: 'hello' }, '*');
 
   /* ------------------------------------------------------------------ vanish state machine */
   const VANISH_MS = 2300, APPEAR_MS = 2000;
   const fx = { state: 'visible', t0: 0, version: 0 };
-  const setState = (s) => { fx.state = s; fx.t0 = performance.now(); fx.version++; };
+  const setState = (s) => { fx.state = s; fx.t0 = performance.now(); fx.version++; emitStatus(true); };
   function toggle() {
     if (fx.state === 'visible') setState('vanishing');
     else if (fx.state === 'hidden') setState('appearing');
   }
   function advance(now) {
-    if (fx.state === 'vanishing' && now - fx.t0 >= VANISH_MS) { fx.state = 'hidden'; fx.version++; }
-    else if (fx.state === 'appearing' && now - fx.t0 >= APPEAR_MS) { fx.state = 'visible'; fx.version++; }
+    if (fx.state === 'vanishing' && now - fx.t0 >= VANISH_MS) { fx.state = 'hidden'; fx.version++; emitStatus(true); }
+    else if (fx.state === 'appearing' && now - fx.t0 >= APPEAR_MS) { fx.state = 'visible'; fx.version++; emitStatus(true); }
   }
 
-  /* ------------------------------------------------------------------ gesture hold logic */
+  /* ------------------------------------------------------------------ temporal gesture state machine */
   const Gesture = {
-    since: 0, armed: true, lastToggle: 0,
-    update(match, now) {
-      if (!match) {
-        this.since = 0;
-        if (now - this.lastToggle > 1500) this.armed = true; // must drop the sign before it can toggle again
+    GRACE_MS: 320,                // brief dropped frames do not reset hold timer
+    RELEASE_MS: 450,              // continuous non-match required before re-arming
+    POST_TRIGGER_COOLDOWN_MS: 900,
+    RECOGNISED_BANNER_MS: 1400,
+
+    since: null,
+    lastMatchAt: null,
+    releaseSince: null,
+    lastToggle: 0,
+    armed: true,
+    smoothed: 0,
+    lastMatch: false,
+    progress: 0,
+    phase: 'idle',
+    statusText: '',
+
+    reset() {
+      this.since = null;
+      this.lastMatchAt = null;
+      this.releaseSince = null;
+      this.armed = true;
+      this.smoothed = 0;
+      this.lastMatch = false;
+      this.progress = 0;
+      this.phase = 'idle';
+      this.statusText = '';
+    },
+
+    resetHold() {
+      this.since = null;
+      this.lastMatchAt = null;
+      this.progress = 0;
+      if (this.phase === 'holding') {
+        this.phase = 'idle';
+        this.statusText = '';
+      }
+    },
+
+    update(res, now) {
+      const conf = Number(res && res.confidence) || 0;
+      const threshold = Number(res && res.threshold) || 0.70;
+      const hands = Number(res && res.hands) || 0;
+      const holdMs = Math.max(300, Math.min(2000, Number(settings && settings.holdMs) || 700));
+
+      // Asymmetric exponential smoothing: responsive rise, gentle fall.
+      const alpha = conf >= this.smoothed ? 0.55 : 0.35;
+      this.smoothed = this.smoothed === 0 ? conf : alpha * conf + (1 - alpha) * this.smoothed;
+
+      // Hysteresis prevents flickering when hovering right around the threshold.
+      const canStay = this.phase === 'holding' || this.lastMatch;
+      const stayFloor = Math.max(0.40, threshold - 0.08);
+      const rawMatch = Boolean(res && res.match);
+      const isMatch = rawMatch || (canStay && hands >= (res && res.mode === 'custom' ? 1 : 2) && (this.smoothed >= stayFloor || conf >= stayFloor));
+      this.lastMatch = isMatch;
+
+      // Cannot trigger again until released cleanly and cooldown passed.
+      if (!this.armed) {
+        this.since = null;
+        this.progress = 0;
+        const showingBanner = now - this.lastToggle < this.RECOGNISED_BANNER_MS;
+        const releasedEnough = !rawMatch && this.smoothed < Math.max(0.32, threshold - 0.12);
+
+        if (releasedEnough) {
+          if (this.releaseSince === null) this.releaseSince = now;
+        } else {
+          this.releaseSince = null;
+        }
+
+        if (
+          this.releaseSince !== null &&
+          now - this.releaseSince >= this.RELEASE_MS &&
+          now - this.lastToggle >= this.POST_TRIGGER_COOLDOWN_MS
+        ) {
+          this.armed = true;
+          this.releaseSince = null;
+          this.phase = 'idle';
+          this.statusText = '';
+        } else {
+          this.phase = showingBanner ? 'triggered' : 'releasing';
+          this.statusText = showingBanner ? 'Gesture recognised' : 'Release pose to re-arm';
+        }
         return;
       }
-      if (!this.armed) return;
-      if (!this.since) this.since = now;
-      if (now - this.since >= (settings.holdMs || 700) && (fx.state === 'visible' || fx.state === 'hidden')) {
-        this.armed = false; this.since = 0; this.lastToggle = now;
-        LOG('gesture recognised ->', fx.state === 'visible' ? 'vanish' : 'return');
-        toggle();
+
+      // Pause hold accumulation during vanish/appear transitions.
+      if (fx.state === 'vanishing' || fx.state === 'appearing') {
+        this.resetHold();
+        return;
+      }
+
+      if (isMatch) {
+        this.lastMatchAt = now;
+        if (this.since === null) this.since = now;
+        const elapsed = now - this.since;
+        this.progress = Math.min(1, elapsed / holdMs);
+        this.phase = 'holding';
+        this.statusText = elapsed < 180 ? 'Pose detected' : 'Hold the pose';
+
+        if (elapsed >= holdMs) {
+          this.armed = false;
+          this.since = null;
+          this.lastMatchAt = null;
+          this.releaseSince = null;
+          this.lastToggle = now;
+          this.progress = 1;
+          this.phase = 'triggered';
+          this.statusText = 'Gesture recognised';
+          LOG('gesture recognised ->', fx.state === 'visible' ? 'vanish' : 'return', `(conf=${conf.toFixed(2)}, thr=${threshold.toFixed(2)})`);
+          toggle();
+        }
+      } else if (this.since !== null && this.lastMatchAt !== null && now - this.lastMatchAt <= this.GRACE_MS) {
+        // Short grace period: keep the hold timer alive across transient missed frames.
+        const elapsed = now - this.since;
+        this.progress = Math.min(0.99, elapsed / holdMs);
+        this.phase = 'holding';
+        this.statusText = 'Hold the pose';
+      } else {
+        this.resetHold();
       }
     }
   };
 
   /* ------------------------------------------------------------------ detector iframe client */
   const Detector = {
-    iframe: null, ok: false, refs: 0, pending: new Map(), nextId: 1, onMsg: null,
-    acquire() { if (this.refs++ === 0) this.start(); },
-    release() { if (--this.refs <= 0) this.stop(); },
+    iframe: null,
+    ok: false,
+    state: 'idle',    // 'idle' | 'loading' | 'ready' | 'missing' | 'error'
+    delegate: null,
+    error: null,
+    refs: 0,
+    pending: new Map(),
+    nextId: 1,
+    onMsg: null,
+    releaseTimer: null,
+    initTimer: null,
+    timeoutStreak: 0,
+    restarts: 0,
+
+    acquire() {
+      if (this.releaseTimer) { clearTimeout(this.releaseTimer); this.releaseTimer = null; }
+      if (this.refs++ === 0) {
+        if (!this.iframe) this.start();
+      }
+    },
+
+    release() {
+      this.refs = Math.max(0, this.refs - 1);
+      if (this.refs === 0) {
+        // Delay teardown slightly so preview->call handoffs or camera switches stay instant.
+        if (this.releaseTimer) clearTimeout(this.releaseTimer);
+        this.releaseTimer = setTimeout(() => {
+          this.releaseTimer = null;
+          if (this.refs === 0) this.stop();
+        }, DETECTOR_RELEASE_GRACE_MS);
+      }
+    },
+
     start() {
+      if (!base) {
+        this.state = 'error';
+        this.error = 'Extension bridge not ready.';
+        emitStatus(true);
+        return;
+      }
+      this.stopNow();
+      this.state = 'loading';
+      this.ok = false;
+      this.error = null;
+      this.timeoutStreak = 0;
+
       const ifr = document.createElement('iframe');
       ifr.src = base + 'detector/detector.html';
       ifr.setAttribute('aria-hidden', 'true');
       ifr.tabIndex = -1;
       ifr.style.cssText = 'position:fixed;left:-9999px;top:0;width:2px;height:2px;border:0;opacity:0;pointer-events:none;';
+
       this.onMsg = (e) => {
         const d = e.data;
         if (e.source !== ifr.contentWindow || !d || !d.itachi) return;
-        if (d.t === 'ready') { this.ok = true; LOG('hand detector ready'); }
-        else if (d.t === 'error') {
-          LOG('hand detector unavailable:', d.message, '\nDid you run `node scripts/setup.js` to download the model? Manual trigger (Alt+Shift+V) still works.');
-        } else if (d.t === 'result') {
-          const res = this.pending.get(d.id);
-          if (res) { this.pending.delete(d.id); res(d); }
+        if (d.t === 'ready') {
+          clearTimeout(this.initTimer);
+          this.initTimer = null;
+          this.ok = true;
+          this.state = 'ready';
+          this.delegate = d.delegate || null;
+          this.error = null;
+          this.timeoutStreak = 0;
+          LOG('hand detector ready' + (d.delegate ? ` (${d.delegate})` : ''));
+          emitStatus(true);
+        } else if (d.t === 'error') {
+          clearTimeout(this.initTimer);
+          this.initTimer = null;
+          this.ok = false;
+          this.state = d.code === 'MODEL_MISSING' ? 'missing' : 'error';
+          this.error = d.message || 'Detector failed to initialize.';
+          LOG('hand detector unavailable:', this.error, '\nManual trigger (Alt+Shift+V) still works.');
+          emitStatus(true);
+        } else if (d.t === 'result' || d.t === 'pong') {
+          const entry = this.pending.get(d.id);
+          if (entry) {
+            this.pending.delete(d.id);
+            clearTimeout(entry.timer);
+            entry.resolve(d);
+          }
         }
       };
+
       window.addEventListener('message', this.onMsg);
+      ifr.addEventListener('error', () => {
+        if (this.iframe !== ifr) return;
+        this.ok = false;
+        this.state = 'error';
+        this.error = 'Detector iframe failed to load.';
+        emitStatus(true);
+      });
+
+      this.initTimer = setTimeout(() => {
+        if (this.iframe === ifr && this.state === 'loading') {
+          this.ok = false;
+          this.state = 'error';
+          this.error = 'Detector initialization timed out.';
+          LOG('hand detector initialization timed out. Manual trigger (Alt+Shift+V) still works.');
+          emitStatus(true);
+        }
+      }, DETECTOR_INIT_TIMEOUT_MS);
+
       (document.body || document.documentElement).appendChild(ifr);
       this.iframe = ifr;
+      emitStatus(true);
     },
-    stop() {
+
+    stopNow() {
       this.ok = false;
-      window.removeEventListener('message', this.onMsg);
-      if (this.iframe) this.iframe.remove();
-      this.iframe = null;
+      clearTimeout(this.initTimer);
+      this.initTimer = null;
+      if (this.onMsg) {
+        window.removeEventListener('message', this.onMsg);
+        this.onMsg = null;
+      }
+      for (const entry of this.pending.values()) {
+        clearTimeout(entry.timer);
+        entry.resolve(null);
+      }
       this.pending.clear();
+      if (this.iframe) {
+        try { this.iframe.remove(); } catch (_) {}
+        this.iframe = null;
+      }
     },
+
+    stop() {
+      this.stopNow();
+      this.state = 'idle';
+      this.delegate = null;
+      this.error = null;
+      this.restarts = 0;
+      emitStatus(true);
+    },
+
+    restart(reason) {
+      if (this.restarts >= MAX_AUTO_RESTARTS || this.refs <= 0) {
+        this.ok = false;
+        this.state = 'error';
+        this.error = reason || 'Detector became unresponsive.';
+        emitStatus(true);
+        return;
+      }
+      this.restarts++;
+      LOG('restarting hand detector:', reason, `(attempt ${this.restarts}/${MAX_AUTO_RESTARTS})`);
+      this.start();
+    },
+
     detect(bitmap) {
-      if (!this.ok || !this.iframe) { bitmap.close(); return Promise.resolve(null); }
+      if (!this.ok || !this.iframe || !this.iframe.contentWindow) {
+        if (bitmap && typeof bitmap.close === 'function') { try { bitmap.close(); } catch (_) {} }
+        return Promise.resolve(null);
+      }
       const id = this.nextId++;
       return new Promise((resolve) => {
-        this.pending.set(id, resolve);
-        setTimeout(() => { if (this.pending.delete(id)) resolve(null); }, 1500);
-        this.iframe.contentWindow.postMessage({ itachi: true, t: 'frame', id, bitmap }, '*', [bitmap]);
+        const timer = setTimeout(() => {
+          if (this.pending.delete(id)) {
+            this.timeoutStreak++;
+            if (this.timeoutStreak >= 5) {
+              this.timeoutStreak = 0;
+              this.restart('Repeated detection timeouts');
+            }
+            resolve(null);
+          }
+        }, DETECT_TIMEOUT_MS);
+        this.pending.set(id, { resolve, timer });
+        try {
+          this.iframe.contentWindow.postMessage({ itachi: true, t: 'frame', id, bitmap }, '*', [bitmap]);
+        } catch (err) {
+          this.pending.delete(id);
+          clearTimeout(timer);
+          if (bitmap && typeof bitmap.close === 'function') { try { bitmap.close(); } catch (_) {} }
+          resolve(null);
+        }
       });
     }
   };
@@ -268,6 +597,21 @@
   /* ------------------------------------------------------------------ camera pipeline */
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+  function computeDetectSize(sw, sh) {
+    const maxDim = Math.max(sw, sh);
+    if (maxDim <= DETECT_MAX_DIM) {
+      return {
+        dw: Math.max(2, sw & ~1),
+        dh: Math.max(2, sh & ~1)
+      };
+    }
+    const scale = DETECT_MAX_DIM / maxDim;
+    return {
+      dw: Math.max(2, Math.round(sw * scale) & ~1),
+      dh: Math.max(2, Math.round(sh * scale) & ~1)
+    };
+  }
+
   async function processStream(stream) {
     const vTrack = stream.getVideoTracks()[0];
     if (!vTrack) return stream;
@@ -279,26 +623,98 @@
     const W = st.width || 1280, H = st.height || 720;
     const canvas = hasInsertable ? new OffscreenCanvas(W, H) : Object.assign(document.createElement('canvas'), { width: W, height: H });
     const ctx = canvas.getContext('2d', { alpha: false });
-    const small = new OffscreenCanvas(320, 180), sctx = small.getContext('2d', { willReadFrequently: false });
+    const initSmall = computeDetectSize(W, H);
+    const small = new OffscreenCanvas(initSmall.dw, initSmall.dh);
+    const sctx = small.getContext('2d', { willReadFrequently: false });
     const effects = new Effects();
-    Detector.acquire();
 
-    let lastDetect = 0, inflight = false, stopped = false, timer = null;
+    activeCameras++;
+    cameraLabel = vTrack.label || 'camera';
+    cameraMuted = Boolean(vTrack.muted);
+    Gesture.reset();
+    Detector.acquire();
+    emitStatus(true);
+
+    let lastDetect = 0, detectInterval = BASE_DETECT_INTERVAL_MS, inflight = false, stopped = false, timer = null;
+
+    const onMute = () => {
+      cameraMuted = true;
+      Gesture.resetHold();
+      emitStatus(true);
+    };
+    const onUnmute = () => {
+      cameraMuted = false;
+      Gesture.resetHold();
+      emitStatus(true);
+    };
+    vTrack.addEventListener('mute', onMute);
+    vTrack.addEventListener('unmute', onUnmute);
 
     const renderOne = (src, sw, sh) => {
+      if (!sw || !sh) return;
       const now = performance.now();
       if (canvas.width !== sw || canvas.height !== sh) { canvas.width = sw; canvas.height = sh; }
       if (!settings.enabled && fx.state !== 'visible') setState('visible');
       effects.draw(ctx, src, sw, sh, now);
 
-      if (settings.enabled && Detector.ok && !inflight && now - lastDetect > 90) {
-        inflight = true; lastDetect = now;
-        const dw = 320, dh = Math.max(2, Math.round((320 * sh) / sw));
-        if (small.width !== dw || small.height !== dh) { small.width = dw; small.height = dh; }
-        sctx.drawImage(src, 0, 0, dw, dh);                 // synchronous copy, so the frame can be closed right after
+      if (
+        !stopped &&
+        !cameraMuted &&
+        settings.enabled &&
+        Detector.ok &&
+        !inflight &&
+        now - lastDetect >= detectInterval
+      ) {
+        const { dw, dh } = computeDetectSize(sw, sh);
+        try {
+          if (small.width !== dw || small.height !== dh) { small.width = dw; small.height = dh; }
+          sctx.drawImage(src, 0, 0, dw, dh); // synchronous copy before VideoFrame is closed
+        } catch (_) {
+          return;
+        }
+        inflight = true;
+        lastDetect = now;
         createImageBitmap(small)
           .then((bmp) => Detector.detect(bmp))
-          .then((r) => { if (r) Gesture.update(r.match, performance.now()); })
+          .then((r) => {
+            if (!r || stopped) return;
+            Detector.timeoutStreak = 0;
+            if (r.skipped) return;
+
+            lastInferenceMs = r.inferenceMs || 0;
+            lastHandsCount = r.hands || 0;
+            lastHandedness = Array.isArray(r.handedness) ? r.handedness : [];
+            lastConfidence = r.confidence || 0;
+            lastThreshold = r.threshold || lastThreshold;
+            lastReason = r.reason || '';
+            lastMode = r.mode || lastMode;
+            lastCalib = r.calib || null;
+            if (r.delegate) Detector.delegate = r.delegate;
+
+            // Adaptive pacing keeps CPU reasonable while targeting ~10-12.5 Hz.
+            detectInterval = clamp(
+              Math.max(BASE_DETECT_INTERVAL_MS, Math.round(lastInferenceMs * 1.25)),
+              BASE_DETECT_INTERVAL_MS,
+              MAX_DETECT_INTERVAL_MS
+            );
+
+            // Rolling detect FPS
+            detectWindowCount++;
+            const tNow = performance.now();
+            const span = tNow - detectWindowStart;
+            if (span >= 1000) {
+              detectFps = (detectWindowCount * 1000) / span;
+              detectWindowCount = 0;
+              detectWindowStart = tNow;
+            }
+
+            if (r.calib && r.calib.active) {
+              Gesture.resetHold();
+            } else {
+              Gesture.update(r, tNow);
+            }
+            emitStatus(false);
+          })
           .catch(() => {})
           .finally(() => { inflight = false; });
       }
@@ -339,8 +755,21 @@
       if (stopped) return;
       stopped = true;
       clearInterval(timer);
+      vTrack.removeEventListener('mute', onMute);
+      vTrack.removeEventListener('unmute', onUnmute);
+      activeCameras = Math.max(0, activeCameras - 1);
+      if (activeCameras === 0) {
+        cameraMuted = false;
+        lastHandsCount = 0;
+        lastHandedness = [];
+        lastConfidence = 0;
+        lastCalib = null;
+        detectFps = 0;
+        Gesture.reset();
+      }
       Detector.release();
       try { vTrack.stop(); } catch (_) {}
+      emitStatus(true);
     };
     const nativeStop = outTrack.stop.bind(outTrack);
     outTrack.stop = () => { nativeStop(); cleanup(); };
@@ -352,7 +781,7 @@
     outTrack.applyConstraints = (c) => vTrack.applyConstraints(c);
     try { Object.defineProperty(outTrack, 'label', { get: () => vTrack.label }); } catch (_) {}
 
-    LOG('camera hooked:', vTrack.label || 'camera', `${W}x${H}`);
+    LOG('camera hooked:', vTrack.label || 'camera', `${W}x${H}`, `(detect max ${DETECT_MAX_DIM}px)`);
     return new MediaStream([outTrack, ...stream.getAudioTracks()]);
   }
 
